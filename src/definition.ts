@@ -17,8 +17,8 @@ export const WT: WorldDefinition<WtConfigSection> = {
   describe: {
     tools: describeTools(WT_TOOL_DECLS, {
       wt_status: {
-        zh: '自检遥测连接、战局状态、知识库版本与今日花费。',
-        en: 'Self-check: telemetry link, battle state, knowledge base version and today spend.',
+        zh: '自检遥测、战局、归因漏斗、知识库和今日花费；归因诊断只给分类计数。',
+        en: 'Self-check: telemetry, battle state, attribution diagnostics, local knowledge and spend.',
       },
       wt_search: {
         zh: '在本地知识库里检索战争雷霆的概念、载具与玩法。',
@@ -45,8 +45,8 @@ export const WT: WorldDefinition<WtConfigSection> = {
         en: 'Write prepared entries into the local knowledge base; the same kind and name overwrite instead of duplicating.',
       },
       wt_battle_state: {
-        zh: '读取当前观测、字段来源与可见地图；占领点取自 /map_obj.json 的 capture_zone，战绩为观测归因累计,非官方记分板。',
-        en: 'Read current observations and visible-map objects; capture zones come from /map_obj.json, and the attributed tally is not the official scoreboard.',
+        zh: '按项查询模式、可见阵线、陆战控点或票数估计；战绩不是官方记分板。',
+        en: 'Query mode, visible deployment, ground control or on-demand ticket estimates. Attributed kills are not the official scoreboard.',
       },
       wt_map_calib: {
         zh: '地图坐标标定：原始归一化值、地图范围、格网参数与三种格号并列，用来与小地图对照。',
@@ -57,11 +57,11 @@ export const WT: WorldDefinition<WtConfigSection> = {
         en: 'List recent finished battles with index, vehicle, kills, deaths and duration.',
       },
       wt_commentary: {
-        zh: '确定性生成当前观测播报:态势、喝彩或打气;未知状态不复用旧读数。',
+        zh: '按需讲可见阵线、顺逆风或个人高光；不复用旧数据。',
         en: 'Render current observed facts deterministically; never replay stale readings as current.',
       },
       wt_vision_probe: {
-        zh: '视觉降级通道自检:截屏后做系统 OCR 并挑出战况线索。',
+        zh: '按需截图识别剩余票数与画面线索；不当作官方记分板。',
         en: 'Fallback vision probe: screenshot, system OCR, extract battle hints.',
       },
       wt_chat: {
@@ -79,11 +79,11 @@ export const WT: WorldDefinition<WtConfigSection> = {
     }),
     events: [
       { type: 'wt.ready', description: { zh: 'World 挂载完成,附遥测与知识库状态。', en: 'The World was mounted, with telemetry and knowledge base status.' } },
-      { type: 'wt.battle_started', description: { zh: '进入战局。', en: 'A battle started.' } },
+      { type: 'wt.battle_started', description: { zh: '进入战局。附首发载具推断的模式（可能未知）与实际地图范围。', en: 'Battle started, with opening-vehicle theater evidence when available and actual map extent.' } },
       { type: 'wt.kill', description: { zh: 'feed中观测归属于昵称的击毁,非官方记分板。', en: 'An observed feed kill attributed to the configured nickname, not an official scoreboard update.' } },
-      { type: 'wt.death', description: { zh: '观测阵亡或指标失效推断,不能一律当确认击毁。', en: 'An observed death or indicator-loss inference, not always a confirmed destruction.' } },
-      { type: 'wt.behind', description: { zh: '观测累计含推断的死亡多于击毁,不代表全局胜负。', en: 'Observed/inferred losses exceed attributed kills; no match-result claim.' } },
-      { type: 'wt.commentary', description: { zh: '确定性观测播报,或明确external的原始HUD信息。', en: 'Deterministic observations, or raw HUD text explicitly framed as external.' } },
+      { type: 'wt.death', description: { zh: '战果日志确认的本人阵亡。仪表推断只另列，不触发这一事件。', en: 'A personal death confirmed by the battle feed. Indicator-only inferences do not fire this event.' } },
+      { type: 'wt.behind', description: { zh: '确认阵亡比观测击毁至少多两次，不代表全局胜负。', en: 'Confirmed losses exceed attributed kills by at least two; no match-result claim.' } },
+      { type: 'wt.commentary', description: { zh: '详解档的阵线、控点或顺逆风，以及标为外部的全场战报；手动查询不受播报档位限制。', en: 'Deterministic observations, map changes, or explicitly external raw HUD text.' } },
       { type: 'wt.result', description: { zh: '离开观测战局,带观测累计与时长;官方胜负未知。', en: 'Left the observed battle, with local tally and duration; official result unknown.' } },
     ],
   },

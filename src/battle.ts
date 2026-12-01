@@ -1,3 +1,5 @@
+import type { Advance, VisibleUnit } from './battle-picture.ts';
+import { OpeningMode, type BattleTheater, type OpeningCatalog } from './opening-mode.ts';
 /**
  * 战争雷霆客户端自带的本地遥测(REST,默认 http://127.0.0.1:8111)。
  *
@@ -88,7 +90,16 @@ export interface MapInfo {
   mapMax?: [number, number];
 }
 
+export interface HudAttribution {
+  window: number;
+  notKillFormat: number;
+  targetFiltered: number;
+  nicknameUnmatched: number;
+  nicknameConfigured: boolean;
+}
+
 export interface HudSnapshot {
+  known: boolean;
   events: HudEvent[];
   damage: HudEvent[];
 }
@@ -170,6 +181,10 @@ export interface MapZone {
 }
 
 export interface BattleSnapshot {
+  /** 开局判据与当前载具 army 是两套独立事实。 */
+  theater?: BattleTheater;
+  /** 本拍 /map_info.json 的真实范围，不能由模式猜。 */
+  mapSizeM?: { width: number; height: number };
   vehicle: string;
   /** 载具的中文名（知识库命中时由 world.ts 填），播报优先用它。 */
   vehicleLabel?: string;
@@ -207,6 +222,9 @@ export interface BattleSnapshot {
   contacts?: MapContact[];
   /** 地图端点给出的占领点（capture_zone）：编号、字母标签、坐标与格号。 */
   zones?: MapZone[];
+  /** Normalized positions of visible colored units; aggregate for text, never report team sizes. */
+  mapUnits?: VisibleUnit[];
+  friendlyAdvance?: Advance;
   /** 画面 OCR 得到的占领线索：端口不给占领进度与占领方，这才是那部分的来源。 */
   zoneHints?: string[];
   /** /mission.json 的 objectives：本局目标文本。真机多数时候是 null，空了就不出现。 */
@@ -233,6 +251,8 @@ export interface BattleSnapshot {
 }
 
 export interface BattleSummary {
+  /** 仪表推断不混入 deaths（战报确认数）。 */
+  inferredDeaths?: number;
   vehicle: string;
   kills: number;
   deaths: number;
@@ -244,8 +264,8 @@ export interface BattleSummary {
 export type BattleEvent =
   | { kind: 'enter'; snapshot: BattleSnapshot }
   | { kind: 'leave'; summary: BattleSummary }
-  | { kind: 'kill'; total: number; streak: number; detail: string; victim: string; victimRaw: string; snapshot: BattleSnapshot }
-  | { kind: 'death'; total: number; snapshot: BattleSnapshot; killer?: string; feedText?: string }
+  | { kind: 'kill'; total: number; streak: number; detail: string; victim: string; victimRaw: string; feedId?: number; snapshot: BattleSnapshot }
+  | ({ kind: 'death'; total: number; snapshot: BattleSnapshot } & ({ source: 'feed'; killer: string; feedText: string; feedId?: number } | { source: 'indicators' }))
   | { kind: 'behind'; kills: number; deaths: number; snapshot: BattleSnapshot }
   | { kind: 'hud'; detail: string };
 
@@ -316,6 +336,7 @@ export interface BattleClientOptions {
 }
 
 export interface BattleWatcherOptions {
+  openingCatalog?: OpeningCatalog;
   client: BattleClient;
   now?: () => number;
   /** 玩家自己的游戏内昵称，用来从全场 kill feed 里认出自己的击杀。 */
@@ -479,6 +500,9 @@ export interface KillLine {
   killerRaw?: string;
   /** 去掉载具名之前的受害者原文。 */
   victimRaw?: string;
+  /** Display vehicle from the balanced outer suffix of this same feed line. */
+  killerVehicle?: string;
+  victimVehicle?: string;
 }
 
 /**
@@ -516,35 +540,22 @@ export function classifyTarget(token: string, tagged: boolean, raw?: string): Ta
   return tagged ? 'player' : 'ai';
 }
 
-/**
- * 去掉名字尾部的「(载具)」括号段，全角半角都认。
- *
- * 真机载具名自带括号：「Kapitan Haddock (▄F-14A (伊朗) “雄猫”)」，旧的非贪婪正则
- * 只能啃掉最里层，会把名字留成「Kapitan Haddock (▄F-14A (伊朗)」。这里改成配对扫描，
- * 从右往左配平后再整段切掉。
- */
-function stripVehicleTag(value: string): string {
-  let text = value.trim();
-  while (/[)）]\s*$/.test(text)) {
-    let depth = 0;
-    let open = -1;
-    for (let i = text.length - 1; i >= 0; i -= 1) {
-      const ch = text[i];
-      if (ch === ')' || ch === '）') depth += 1;
-      else if (ch === '(' || ch === '（') {
-        depth -= 1;
-        if (depth === 0) { open = i; break; }
-      }
+/** Split off one balanced vehicle suffix only; a nickname may itself end in parentheses. */
+function splitBattleActor(value: string): { name: string; vehicle?: string } {
+  const text = value.trim();
+  if (!/[)）]$/.test(text)) return { name: text };
+  let depth = 0;
+  for (let i = text.length - 1; i >= 0; i -= 1) {
+    const ch = text[i];
+    if (ch === ')' || ch === '）') depth += 1;
+    else if (ch === '(' || ch === '（') {
+      depth -= 1;
+      if (depth !== 0) continue;
+      const name = text.slice(0, i).trim(), vehicle = text.slice(i + 1, -1).trim();
+      return name && vehicle ? { name, vehicle } : { name: text };
     }
-    if (open <= 0) break;
-    text = text.slice(0, open).trim();
   }
-  return text;
-}
-
-/** 这段名字是否带「(载具)」标注：只要有右括号收尾就算，不要求能被成对解析。 */
-function hasVehicleTag(value: string): boolean {
-  return /[)）]\s*$/.test(value.trim());
+  return { name: text };
 }
 
 /** 比对用名字归一化：去零宽、压平空白、小写，保留昵称中有意义的空格。 */
@@ -553,9 +564,10 @@ export function normalizePlayerName(value: string): string {
 }
 
 function samePlayer(actual: string, configured: string): boolean {
-  const me = normalizePlayerName(stripVehicleTag(configured));
+  const me = normalizePlayerName(configured);
   if (!me) return false;
-  const name = normalizePlayerName(stripVehicleTag(actual));
+  // Both values are nicknames; do not strip a nickname's own parentheses.
+  const name = normalizePlayerName(actual);
   // A displayed squadron prefix is not an arbitrary nickname substring.
   const withoutSquadron = name.replace(/^(?:\[[^\]]+\]|=[^=]+=|\^[^^]+\^)\s*/, '');
   return name === me || withoutSquadron === me;
@@ -578,14 +590,16 @@ export function parseKillLine(msg: string): KillLine | null {
     if (at <= 0) continue;
     const killerRaw = text.slice(0, at).trim();
     const victimRaw = text.slice(at + verb.length).trim();
-    const killer = stripVehicleTag(killerRaw);
-    const victim = stripVehicleTag(victimRaw);
+    const { name: killer, vehicle: killerVehicle } = splitBattleActor(killerRaw);
+    const { name: victim, vehicle: victimVehicle } = splitBattleActor(victimRaw);
     if (!killer || !victim) continue;
     return {
       killer,
       victim,
-      killerTagged: hasVehicleTag(killerRaw),
-      victimTagged: hasVehicleTag(victimRaw),
+      killerTagged: !!killerVehicle,
+      victimTagged: !!victimVehicle,
+      ...(killerVehicle ? { killerVehicle } : {}),
+      ...(victimVehicle ? { victimVehicle } : {}),
       killerRaw,
       victimRaw,
     };
@@ -705,7 +719,7 @@ export class BattleClient {
   /** lastEvt / lastDmg 传 -1 表示"要全量";本插件每轮都传 -1,按基线在本地过滤。 */
   async hud(lastEvt: number, lastDmg: number): Promise<HudSnapshot> {
     const raw = await this.json('/hudmsg?lastEvt=' + lastEvt + '&lastDmg=' + lastDmg);
-    const empty: HudSnapshot = { events: [], damage: [] };
+    const empty: HudSnapshot = { known: false, events: [], damage: [] };
     if (typeof raw !== 'object' || raw === null) return empty;
     const item = raw as Record<string, unknown>;
     const events: HudEvent[] = [];
@@ -722,7 +736,7 @@ export class BattleClient {
         if (event) damage.push(event);
       }
     }
-    return { events, damage };
+    return { known: Array.isArray(item.damage), events, damage };
   }
 
   async mapObjects(): Promise<MapObject[]> {
@@ -1086,6 +1100,20 @@ function collectKillRows(damage: HudEvent[], afterId: number): KillRow[] {
  * 纯函数:不读时钟、不改状态,只按基线 id 过滤后按 id 升序判定。调用方拿 key 做幂等
  * 去重即可 —— 这正是把增量游标换成"每轮全量重算"之后仍然不会重复计数的关键。
  */
+export function diagnoseAttribution(damage: HudEvent[], afterId: number, playerName: string): HudAttribution {
+  const out: HudAttribution = { window: 0, notKillFormat: 0, targetFiltered: 0, nicknameUnmatched: 0, nicknameConfigured: !!playerName.trim() };
+  for (const row of damage) {
+    if (row.id <= afterId) continue;
+    out.window += 1;
+    const detail = (row.msg || row.type || '').trim();
+    const line = looksLikeKill(detail) ? parseKillLine(detail) : null;
+    if (!line) out.notKillFormat += 1;
+    else if (classifyTarget(line.victim, line.victimTagged !== false, line.victimRaw) !== 'player') out.targetFiltered += 1;
+    else if (!isSelfKill(line, playerName) && !isSelfDeath(line, playerName)) out.nicknameUnmatched += 1;
+  }
+  return out;
+}
+
 export function computeSelfKills(
   damage: HudEvent[],
   opts: { afterId: number; playerName: string },
@@ -1221,9 +1249,13 @@ export class BattleWatcher {
   private lastEvtMax = -1;
   private awaitingInvalidAfterFeed = false;
   private pendingIndicatorDeath = false;
+  private battleEpoch = 0;
+  private sawOutsideForOpening = false;
+  private readonly opening: OpeningMode;
+  private feedDiagnostics: HudAttribution | 'unavailable' | null = null;
   private observedKnown = false;
   private observationMade = false;
-  private combatTimeline: Array<{ identity: string; kind: 'kill' | 'death'; id: number; epoch: number }> = [];
+  private combatTimeline: Array<{ identity: string; kind: 'kill' | 'death'; id: number; epoch: number; inferred?: boolean }> = [];
   private combatEpoch = 0;
   private pendingIndicatorEntry: string | null = null;
   private inferredSequence = 0;
@@ -1239,6 +1271,7 @@ export class BattleWatcher {
   private snapshot: BattleSnapshot = { vehicle: '', mode: '', army: '', speed: 0, altitude: 0, enemies: 0, allies: 0 };
 
   constructor(opts: BattleWatcherOptions) {
+    this.opening = new OpeningMode(opts.openingCatalog);
     this.client = opts.client;
     this.now = opts.now ?? (() => Date.now());
     this.playerName = opts.playerName ?? '';
@@ -1277,39 +1310,60 @@ export class BattleWatcher {
     return { kills: this.kills, deaths: this.deaths, bestStreak: this.bestStreak };
   }
 
-  /** 记一次阵亡：累加、断连胜、落后两杀以上喊一句逆风。两路共用，口径只有一处。 */
+  /** 截至当前这局，仍只有仪表失效证据的阵亡数。 */
+  get inferredDeathCount(): number {
+    return this.combatTimeline.filter(event => event.kind === 'death' && event.inferred).length;
+  }
+
+  get confirmedDeathCount(): number { return this.deaths - this.inferredDeathCount; }
+  get matchEpoch(): number { return this.battleEpoch; }
+  get attribution(): HudAttribution | 'unavailable' | null {
+    return this.inBattle && this.observedInBattle ? this.feedDiagnostics : null;
+  }
+
   private recomputeStreaks(): void {
     let streak = 0;
     let best = 0;
     for (const event of [...this.combatTimeline].sort((a, b) => a.epoch - b.epoch || a.id - b.id)) {
-      if (event.kind === 'death') streak = 0;
+      if (event.kind === 'death') {
+        if (!event.inferred) streak = 0;
+      }
       else { streak += 1; best = Math.max(best, streak); }
     }
     this.streak = streak;
     this.bestStreak = best;
   }
 
-  private applyDeath(out: BattleEvent[], feed?: { identity: string; id: number; killer?: string; detail?: string }): void {
+  private emitDeath(out: BattleEvent[], feed?: { killer: string; detail: string; id: number }): void {
+    const base = { kind: 'death' as const, total: feed ? this.confirmedDeathCount : this.inferredDeathCount, snapshot: this.snapshot };
+    out.push(feed
+      ? { ...base, source: 'feed', killer: feed.killer, feedText: feed.detail, feedId: feed.id }
+      : { ...base, source: 'indicators' });
+  }
+
+  /** 记一次阵亡：累加、断连胜、落后两杀以上提示；单独补发确认不会走这里。 */
+  private applyDeath(out: BattleEvent[], feed?: { identity: string; id: number; killer: string; detail: string }): void {
     this.deaths += 1;
     const identity = feed?.identity ?? 'inferred:' + (++this.inferredSequence);
-    this.combatTimeline.push({ identity, kind: 'death', id: feed?.id ?? this.lastDmgMax + 0.5, epoch: this.combatEpoch });
+    this.combatTimeline.push({ identity, kind: 'death', id: feed?.id ?? this.lastDmgMax + 0.5, epoch: this.combatEpoch, inferred: !feed });
     if (!feed) this.pendingIndicatorEntry = identity;
     this.recomputeStreaks();
-    // 0.5.1：谁把我打掉的、原文怎么说，都随事件一起给出去；推断路径没有 feed，这两个字段就缺省。
-    out.push({
-      kind: 'death',
-      total: this.deaths,
-      snapshot: this.snapshot,
-      ...(feed?.killer ? { killer: feed.killer } : {}),
-      ...(feed?.detail ? { feedText: feed.detail } : {}),
-    });
-    if (!this.behindRaised && this.deaths >= this.kills + 2) {
+    this.emitDeath(out, feed);
+    if (feed) this.maybeRaiseBehind(out);
+  }
+
+  private maybeRaiseBehind(out: BattleEvent[]): void {
+    const deaths = this.confirmedDeathCount;
+    if (!this.behindRaised && deaths >= this.kills + 2) {
       this.behindRaised = true;
-      out.push({ kind: 'behind', kills: this.kills, deaths: this.deaths, snapshot: this.snapshot });
+      out.push({ kind: 'behind', kills: this.kills, deaths, snapshot: this.snapshot });
     }
   }
 
-  private resetBattle(vehicle: string): void {
+  private resetBattle(vehicle: string, observedOpening = false): void {
+    this.opening.reset(observedOpening);
+    this.battleEpoch += 1;
+    this.feedDiagnostics = null;
     this.kills = 0;
     this.deaths = 0;
     this.streak = 0;
@@ -1485,7 +1539,7 @@ export class BattleWatcher {
       const zero = mapInfo?.gridZero;
       const step = mapInfo?.gridSteps;
       for (const object of objects) {
-        if (!object.type.toLowerCase().includes('capture_zone')) continue;
+        if (object.type.toLowerCase() !== 'capture_zone') continue;
         const fallback = zones.length + 1;
         const zone: MapZone = {
           id: object.zoneId ?? fallback,
@@ -1529,8 +1583,13 @@ export class BattleWatcher {
         ...(ind.rpm !== undefined ? { rpm: ind.rpm } : {}),
       }
       : undefined;
+    const sizeX = mapInfo?.valid && mapInfo.mapMin && mapInfo.mapMax ? mapInfo.mapMax[0] - mapInfo.mapMin[0] : 0;
+    const sizeY = mapInfo?.valid && mapInfo.mapMin && mapInfo.mapMax ? mapInfo.mapMax[1] - mapInfo.mapMin[1] : 0;
     this.snapshot = {
       vehicle,
+      theater: this.opening.current,
+      ...(Number.isFinite(sizeX) && Number.isFinite(sizeY) && sizeX > 0 && sizeY > 0
+        ? { mapSizeM: { width: sizeX, height: sizeY } } : {}),
       mode: state ? state.mode : this.snapshot.mode,
       army: state?.army || ind?.army || '',
       speed: speed.value ?? 0,
@@ -1548,6 +1607,9 @@ export class BattleWatcher {
       ...(nearby ? { nearby } : {}),
       ...(contacts && contacts.length > 0 ? { contacts } : {}),
       ...(zones.length > 0 ? { zones } : {}),
+      ...(probe.mapKnown ? { mapUnits: classified.flatMap(({ object, side }) =>
+        (side === 'ally' || side === 'enemy') && /ground_model|aircraft|helicopter|ship|boat|watercraft|naval|tank/i.test(object.type)
+          ? [{ side, x: object.x, y: object.y, type: object.type }] : []) } : {}),
       ...(probe.mission && probe.mission.objectives.length > 0 ? { objectives: probe.mission.objectives.slice(0, 12) } : {}),
       readings: {
         speed,
@@ -1579,18 +1641,18 @@ export class BattleWatcher {
     // 真机 /state 不带 map_valid（2026-11-10 复核 32 个字段全是飞行仪表），
     // bool(undefined) 恒 false 会让这条信号源永远失效；只有客户端确实给了这个字段才采信它。
     const stateOk = state !== null && state.valid && (state.mapValidKnown ? state.mapValid : true);
-    // 单独的 objects.length 不能当判据：机库里 map_obj.json 可能还残留上一局的单位。
     const missionEnded = mission !== null && ['ended', 'completed', 'success', 'failed', 'fail', 'over'].includes(mission.status);
-    // 机库实测（2026-11-02）：/state 与 /indicators 都是 valid:true，/mission.json 仍报
-    // status=running，只有 /map_info.json 是 valid:false、/map_obj.json 是空数组。
-    // 所以让地图端点直接否决 mission 才判得对；但端点完全不可读（mapInfo=null，
-    // 例如 readMap 关了）时不能据此否决。刚进局地图未就绪会有几秒延迟，可接受。
-    const mapGone = mapInfo !== null && mapInfo.known && !mapInfo.valid;
+    // 机库里 mission=running 和仪表 valid=true 都可残留。地图明确无效与地图不可读不同：
+    // 前者在严格模式下确认离局；后者若无其他地图证据应报未知，不启用计数。
+    const mapKnown = mapInfo?.known === true;
+    const mapGone = mapKnown && !mapReady;
     const mapGoneOutside = mapGone && !missionRunning;
-    const mapLive = mapReady || objects.length > 0;
+    const stateMapReady = state?.valid === true && state.mapValidKnown && state.mapValid;
+    // 小地图对象也可能残留；没有地图元信息时，只把有单位且有其他在局信号的采样作为备选证据。
+    const mapEvidence = mapReady || stateMapReady || (map.known && objects.some(isUnitObject) && (missionRunning || stateOk));
     const inBattle = this.strictInBattle
-      ? !missionEnded && !mapGone && (mapLive || missionRunning || stateOk)
-      : !missionEnded && !mapGoneOutside && (missionRunning || stateOk || (mapReady && objects.some(isUnitObject)));
+      ? !missionEnded && !mapGone && mapEvidence
+      : !missionEnded && !mapGoneOutside && (mapKnown ? (missionRunning || stateOk || mapEvidence) : mapEvidence);
     const confirmedOutside = this.strictInBattle
       ? missionEnded || mapGone
       : missionEnded || mapGoneOutside || (state?.valid && state.mapValidKnown && !state.mapValid);
@@ -1629,6 +1691,8 @@ export class BattleWatcher {
     this.observationMade = true;
     if (!probe.online) {
       // Missing transport data is unknown, not a confirmed match result.
+      this.sawOutsideForOpening = false;
+      this.opening.reset(false);
       this.online = false;
       this.observedInBattle = false;
       this.observedKnown = false;
@@ -1637,13 +1701,17 @@ export class BattleWatcher {
     this.online = true;
     this.observedKnown = probe.battleKnown;
     this.observedInBattle = probe.inBattle;
-    if (!probe.battleKnown) return out;
+    if (!probe.battleKnown) {
+      this.opening.gap();
+      return out;
+    }
     const state = probe.state;
     const inBattle = probe.inBattle;
 
     if (inBattle && !this.inBattle) {
       this.inBattle = true;
-      this.resetBattle((state && state.vehicle) || '');
+      this.resetBattle((state && state.vehicle) || '', this.sawOutsideForOpening);
+      this.sawOutsideForOpening = false;
       this.refreshSnapshot(probe);
       await this.warmup();
       // 入局这一拍就把存活边沿武装好。不武装的话,下一次读到的失效会因为"没见过活的"
@@ -1659,6 +1727,7 @@ export class BattleWatcher {
     }
 
     if (!inBattle) {
+      this.sawOutsideForOpening = true;
       if (this.inBattle) {
         this.inBattle = false;
         // enter 还没发出去就离场：没有「进战局」可对应的「离场」，这条不发。
@@ -1738,6 +1807,7 @@ export class BattleWatcher {
       this.pendingEnterPolls = 1;
     }
 
+    this.observeOpeningVehicle(probe);
     this.refreshSnapshot(probe);
 
     let killPushed = 0;
@@ -1745,6 +1815,8 @@ export class BattleWatcher {
     // One ordered stream, not all kills followed by all deaths: streaks cannot cross a death.
     // feed 只在战局确实还活着时才归因；否则结算界面滚动的收尾播报会被算进本局。
     const feedLive = this.feedLive(probe);
+    this.feedDiagnostics = !hud.known ? 'unavailable'
+      : feedLive ? diagnoseAttribution(hud.damage, this.baselineDmgId, this.playerName) : null;
     // 自己的侦察机损毁：不进击杀、不进阵亡，但要开一个吸收窗口，免得随后指示灯抖动记成一局阵亡。
     if (feedLive) {
       for (const row of hud.damage) {
@@ -1777,10 +1849,17 @@ export class BattleWatcher {
         if (this.pendingIndicatorDeath && this.now() - this.lastIndicatorDeathAt < DEATH_VIA_FEED_WINDOW_MS) {
           this.pendingIndicatorDeath = false;
           const inferred = this.combatTimeline.find(event => event.identity === this.pendingIndicatorEntry);
-          if (inferred) inferred.id = hit.id;
           this.pendingIndicatorEntry = null;
-          this.recomputeStreaks();
-          continue;
+          if (inferred) {
+            inferred.identity = identity;
+            inferred.id = hit.id;
+            inferred.inferred = false;
+            this.recomputeStreaks();
+            // 补报确认，但不再累加；仪表推断本身未作击毁播报。
+            this.emitDeath(out, { killer: line.killer, detail: hit.detail, id: hit.id });
+            this.maybeRaiseBehind(out);
+            continue;
+          }
         }
         feedDeathThisPoll = true;
         this.awaitingInvalidAfterFeed = !!(probe.indicators?.known && probe.indicators.valid && !probe.indicators.placeholder);
@@ -1808,6 +1887,7 @@ export class BattleWatcher {
         detail: hit.detail,
         victim: hit.victim,
         victimRaw: hit.victimRaw,
+        feedId: hit.id,
         snapshot: this.snapshot,
       });
     }
@@ -1848,6 +1928,9 @@ export class BattleWatcher {
           || isObserverVehicle(this.snapshot.vehicle);
         if (crashRecent || observerNow) {
           this.aliveArmed = false;
+          this.invalidStreak = 0;
+        } else if (this.selfOnMap === null) {
+          // 地图不可读不等于自机图标消失；不累加失效连续拍数。
           this.invalidStreak = 0;
         } else if (this.selfOnMap === true) {
           // 地图上还画着自己的图标 = 这一命还在。切视角、换载具、开菜单都会让指示灯
@@ -1908,10 +1991,20 @@ export class BattleWatcher {
    * 「只报进场一句」的兜底分支。ENTER_WAIT_POLLS 只兜「名字有了、陆战速度还没算出来」
    * 的长尾，过了上限照发完整一行（名字在，速度写未读到）。
    */
+  private observeOpeningVehicle(probe: BattleProbe): void {
+    if (!this.opening.waiting) return;
+    const ind = probe.indicators;
+    // 有仪表时只信当前仪表；它无效/占位时不偷用可能是上一辆的 state。
+    const raw = ind ? (ind.known && ind.valid && !ind.placeholder ? ind.type : '')
+      : (probe.state?.valid ? probe.state.vehicle : '');
+    if (!raw || isObserverVehicle(raw)) { this.opening.gap(); return; }
+    this.opening.sample(raw, ind?.army || probe.state?.army || '');
+  }
+
   private flushPendingEnter(out: BattleEvent[]): void {
     if (this.pendingEnterPolls === 0) return;
     // 占位期：这一拍什么都不算，直接把挂起留着。
-    if (this.snapshot.readings?.vehiclePending === true) return;
+    if (this.snapshot.readings?.vehiclePending === true || this.opening.waitingOnSample) return;
     this.pendingEnterPolls += 1;
     // 占位期过了却仍解析不出载具名：不发。等这一局结束，挂起跟着作废（离场不补 leave）。
     if (this.snapshot.vehicle === '') return;
@@ -1945,7 +2038,9 @@ export class BattleWatcher {
 
   private summaryOf(): BattleSummary {
     const seconds = this.startedAt > 0 ? Math.max(0, Math.round((this.now() - this.startedAt) / 1000)) : 0;
-    return { vehicle: this.snapshot.vehicle, kills: this.kills, deaths: this.deaths, seconds };
+    const inferred = this.inferredDeathCount;
+    return { vehicle: this.snapshot.vehicle, kills: this.kills, deaths: this.confirmedDeathCount, seconds,
+      ...(inferred > 0 ? { inferredDeaths: inferred } : {}) };
   }
 }
 

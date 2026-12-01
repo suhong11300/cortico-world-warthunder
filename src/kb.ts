@@ -286,6 +286,19 @@ export function searchKb(entries: KbEntry[], query: string, limit = 5): KbHit[] 
   return hits.slice(0, Math.max(1, limit));
 }
 
+/** Telemetry label lookup: exact identity/name/alias only; ambiguous aliases cannot rename a vehicle. */
+export function findVehicleExact(entries: KbEntry[], name: string): KbEntry | null {
+  const normal = (s: string) => s.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+  const key = normal(name);
+  if (!key) return null;
+  const vehicles = entries.filter(entry => entry.kind === 'vehicle');
+  const id = vehicles.find(entry => normal(entry.id) === key || normal(entry.id) === 'wiki-' + key);
+  if (id) return id;
+  const exact = vehicles.filter(entry => normal(entry.name) === key || (entry.aliases ?? []).some(alias => normal(alias) === key));
+  if (!exact.length || new Set(exact.map(entry => normal(entry.name))).size !== 1) return null;
+  return exact[0];
+}
+
 /** 载具查询:先精确对名称与别名,再退化成检索结果里的第一条载具。 */
 export function findVehicle(entries: KbEntry[], name: string): KbEntry | null {
   const whole = name.trim().toLowerCase();

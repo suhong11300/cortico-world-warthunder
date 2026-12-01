@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BattleClient, BattleWatcher } from '../src/battle.ts';
-import { gridLabel, situationLine, zonesLine } from '../src/copy.ts';
+import { situationLine, zonesLine } from '../src/copy.ts';
 
 // 真机样本（2026-11-03 陆战）：map 跨度 1800 m、格 250 m，
 // 三个占领点 A/B/C 由客户端直接给出，颜色区分控制方（A/C 敌红、B 友蓝）。
@@ -71,16 +71,16 @@ describe('占领点：/map_obj.json 的 capture_zone', () => {
     expect(snap.points ?? 0).toBe(0);
   });
 
-  it('zonesLine 给点位、格号与控制方，并说清进度端口不给', async () => {
+  it('zonesLine 只给点位、地图方位、约距与控制方', async () => {
     const watcher = makeWatcher([PLAYER, ...ZONES]);
     await watcher.poll();
     const line = zonesLine(watcher.currentSnapshot, 'zh');
-    expect(line).toContain('占领点 3 个');
-    expect(line).toContain('A ');
+    expect(line).not.toMatch(/\d+ 个|X .*Y/);
+    expect(line).toContain('A 点');
     expect(line).toContain('敌方控制');
     expect(line).toContain('我方控制');
-    expect(line).toContain(gridLabel(watcher.currentSnapshot.zones![0].col!, watcher.currentSnapshot.zones![0].row!, true));
-    expect(line).toContain('占领进度端口不给');
+    expect(line).toContain('在你地图左下方约 1 km');
+    expect(line).toContain('按地图配色');
     expect(line).not.toContain('未采集');
   });
 
@@ -94,17 +94,18 @@ describe('占领点：/map_obj.json 的 capture_zone', () => {
   it('端口没给但 OCR 有线索时，写明线索来自 OCR', async () => {
     const watcher = makeWatcher([PLAYER]);
     await watcher.poll();
-    const line = zonesLine({ ...watcher.currentSnapshot, zoneHints: ['B 点 68% 我方'] }, 'zh');
+    const line = zonesLine({ ...watcher.currentSnapshot, theater: { mode:'ground',source:'opening-vehicle',platform:'ground',vehicle:'fixture' }, zoneHints: ['B 点 68% 我方'] }, 'zh');
     expect(line).toContain('端口未给占领点');
-    expect(line).toContain('B 点 68% 我方');
+    expect(line).toContain('画面有争夺或占领进度线索：B 点');
+    expect(line).not.toContain('68%');
   });
 
   it('situationLine 优先用端口占领点，不再落到「未采集」', async () => {
     const watcher = makeWatcher([PLAYER, ...ZONES]);
     await watcher.poll();
     const line = situationLine(watcher.currentSnapshot, 'zh');
-    expect(line).toContain('占领点');
-    expect(line).toContain('敌控');
+    expect(line).toContain('A 点');
+    expect(line).toContain('敌方控制');
     expect(line).not.toContain('未采集');
   });
 });

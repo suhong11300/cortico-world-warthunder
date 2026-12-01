@@ -31,7 +31,9 @@ describe('自动/手动 × 人格/模板', () => {
     const kills = r.host.events.filter(e => e.type === 'wt.kill'); expect(kills.length).toBe(automatic ? 1 : 0);
     if (automatic) {
       // 正文以素材开头：不再顶一份「表达模式」声明；人格档在末尾加一句「按你的口吻重讲」的短引导。
-      const fact = String(kills[0].meta?.factText);
+      const fact = String(kills[0].meta?.displayText);
+      expect(kills[0].meta?.factText).toContain('Ace destroyed Bob');
+      expect(fact).not.toContain('Ace destroyed Bob');
       expect(kills[0].text).not.toContain('表达模式'); expect(kills[0].text).not.toContain('【事实');
       expect(kills[0].text.startsWith(fact)).toBe(true);
       expect(kills[0].text).toContain('本局第 4');
@@ -39,7 +41,7 @@ describe('自动/手动 × 人格/模板', () => {
       if (style === '人格') expect(kills[0].text).toContain('按你的口吻重讲');
       else expect(kills[0].text).toBe(fact);
     }
-    const manual = await r.call('wt_commentary'); expect(manual).not.toContain('表达模式'); expect(manual.startsWith('📡 ')).toBe(true);
+    const manual = await r.call('wt_commentary'); expect(manual).not.toContain('表达模式'); expect(manual).toContain('未看到可定位的敌我标记');
     const status = await r.call('wt_status'); expect(status).toContain((automatic ? '自动' : '手动') + '＋' + style);
   });
   it('人格默认可选、可见上下文中有请求，不靠metadata也不要求插件后台cognition', async () => {
@@ -55,7 +57,7 @@ describe('自动/手动 × 人格/模板', () => {
     expect(hint).toContain('口吻'); expect(hint).not.toContain('不机械复读');
     const output = await r.call('wt_commentary');
     expect(output).not.toContain('逐字'); expect(output).not.toContain('表达模式'); expect(output).not.toContain('【事实');
-    expect(output).toContain('fixture-plane');
+    expect(output).toContain('未看到可定位的敌我标记');
   });
   it('事件正文就是事实本身，不为人格播报调用第二个模型', async () => {
     const r = rig(true, '人格'); let calls = 0;
@@ -63,12 +65,12 @@ describe('自动/手动 × 人格/模板', () => {
     await r.world.start(r.host); r.host.events.length = 0;
     await (r.world as any).handleBattleEvent({ kind: 'kill', total: 4, streak: 2, detail: 'Ace destroyed Bob', snapshot: { vehicle: '', speed: 0, altitude: 0, army: '', mode: '', enemies: 0, allies: 0 } });
     const e = r.host.events.find(e => e.type === 'wt.kill')!;
-    expect(e.text.startsWith(String(e.meta?.factText))).toBe(true);
+    expect(e.text.startsWith(String(e.meta?.displayText))).toBe(true);
     expect(e.text).not.toContain('这局赢啦'); expect(calls).toBe(0);
     expect(e.text).toContain('按你的口吻重讲');
   });
   it('外部HUD不被改成internal，也不包可信人格操作', async () => {
-    const r = rig(true, '人格'); await r.world.start(r.host); r.host.events.length = 0;
+    const r = rig(true, '人格'); r.cfg.chatterLevel='commentary'; await r.world.start(r.host); r.host.events.length = 0;
     await (r.world as any).handleBattleEvent({ kind: 'hud', detail: '占领了战区A' });
     expect(r.host.events[0].origin).toBe('external'); expect(r.host.events[0].text).toBe('占领了战区A');
   });

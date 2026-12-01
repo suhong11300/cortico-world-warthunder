@@ -72,7 +72,7 @@ describe('P0 击杀归属:damage 是全场 kill feed', () => {
   });
 
   it('isSelfKill 只认昵称命中,空昵称一律不认领', () => {
-    const mine = { killer: 'Qing#11 (M1A1 HC)', victim: 'LeCuk' };
+    const mine = parseKillLine('Qing#11 (M1A1 HC) destroyed LeCuk (T-34)')!;
     expect(isSelfKill(mine, 'Qing#11')).toBe(true);
     expect(isSelfKill(mine, 'MyGO')).toBe(false);
     expect(isSelfKill(mine, '')).toBe(false);
@@ -223,7 +223,7 @@ describe('P9 在局判定：地图端点说没地图就不算在局', () => {
     expect(watcher.inBattleNow).toBe(false);
   });
 
-  it('地图端点读不到时（readMap 关），mission 的 running 仍算在局', async () => {
+  it('地图证据缺失，仅 mission=running 时保持未知；state 明确确认地图后才进局', async () => {
     const routes: Routes = {
       state: { valid: false },
       indicators: { valid: true, type: 'su_30mk2v_venezuela', army: 'air' },
@@ -232,7 +232,12 @@ describe('P9 在局判定：地图端点说没地图就不算在局', () => {
       hud: { events: [], damage: [] },
     };
     const watcher = new BattleWatcher({ client: makeClient(() => routes), now: () => 100_000, playerName: 'Ace' });
+    expect(await watcher.poll()).toEqual([]);
+    expect(watcher.observedBattleKnown).toBe(false);
+    expect(watcher.inBattleNow).toBe(false);
+    routes.state = { valid: true, map_valid: true };
     expect((await watcher.poll()).map((event) => event.kind)).toEqual(['enter']);
+    expect(watcher.observedBattleKnown).toBe(true);
   });
 
   it('mission 已结束时，地图端点未就绪仍算离场，残留单位撑不起在局', async () => {

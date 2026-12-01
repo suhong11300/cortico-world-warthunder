@@ -99,6 +99,7 @@ describe('世界页的五个分页', () => {
       'worlds.wt.broadcastDeaths',
       'worlds.wt.broadcastWarnings',
       'worlds.wt.broadcastHud',
+      'worlds.wt.broadcastMapChanges',
       'worlds.wt.broadcastCommentary',
     ]);
   });

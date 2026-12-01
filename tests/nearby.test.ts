@@ -78,8 +78,8 @@ describe('附近敌我：按世界坐标算直线距离', () => {
     const watcher = new BattleWatcher({ client: makeClient([self, enemy]), playerName: 'Ace', nearbyRadiusM: 500 });
     await watcher.poll();
     const snap = watcher.currentSnapshot;
-    expect(nearbyLine(snap, 'zh')).toContain('500 m 内：1 敌');
-    expect(nearbyLine(snap, 'zh')).toContain('最近 敌 重坦');
+    expect(nearbyLine(snap, 'zh')).not.toMatch(/\d+\s*敌|\d+\s*友/);
+    expect(nearbyLine(snap, 'zh')).toContain('敌 重坦');
   });
 
   it('格号按小地图轴标：横向列用数字、纵向行用小写字母', async () => {

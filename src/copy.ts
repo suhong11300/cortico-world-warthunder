@@ -1,5 +1,7 @@
 import type { KbEntry } from './kb-types.ts';
-import type { BattleSnapshot, BattleSummary, MapZone } from './battle.ts';
+import type { BattleSnapshot, BattleSummary } from './battle.ts';
+
+import { approxDistance, captureZones, tacticalDeployment, tacticalZones } from './battle-picture.ts';
 
 export type Lang = 'zh' | 'en';
 
@@ -49,6 +51,7 @@ export function clip(text: string, max: number): string {
 export function battleLine(snapshot: BattleSnapshot, lang: Lang, mode: BroadcastLength = 'full'): string {
   const bits: string[] = [vehicleName(snapshot, lang)];
   if (!isTerse(mode)) bits.push(stateOnly(snapshot, lang));
+  if (snapshot.theater && snapshot.theater.mode !== 'unknown') bits.push(battleTheaterLabel(snapshot, lang));
   return bits.join(' · ');
 }
 
@@ -138,7 +141,10 @@ export function resultText(summary: BattleSummary, lang: Lang): string {
   const time = minutes > 0 ? (lang === 'en' ? ' · ' + minutes + ' min' : ' · ' + minutes + ' 分钟') : '';
   const kills = summary.killsKnown === false ? (lang === 'en' ? 'kills unknown' : '击杀未知') : summary.kills + (lang === 'en' ? 'K' : ' 杀');
   const deaths = summary.deathsKnown === false ? (lang === 'en' ? 'deaths unknown' : '阵亡未知') : summary.deaths + (lang === 'en' ? 'D' : ' 死');
-  return (lang === 'en' ? 'Left battle: ' : '🏁 离场：') + kills + ' / ' + deaths + time;
+  const inferred = (summary.inferredDeaths ?? 0) > 0
+    ? (lang === 'en' ? ' · inferred losses (unconfirmed): ' : ' · 仪表推断 ') + summary.inferredDeaths + (lang === 'en' ? '' : '（未确认）')
+    : '';
+  return (lang === 'en' ? 'Left battle: ' : '🏁 离场：') + kills + ' / ' + deaths + inferred + time;
 }
 
 export function readyText(online: boolean | null, kbCount: number, lang: Lang): string {
@@ -418,13 +424,9 @@ export function nearbyLine(snapshot: BattleSnapshot, lang: Lang): string {
   if (!nearby) {
     return zh ? '附近 未读到(缺自身坐标或地图参数)' : 'nearby unavailable';
   }
-  const head = zh
-    ? nearby.radiusM + ' m 内：' + nearby.enemies + ' 敌 / ' + nearby.allies + ' 友 / ' + nearby.points + ' 点'
-    : 'within ' + nearby.radiusM + ' m: ' + nearby.enemies + 'E / ' + nearby.allies + 'F / ' + nearby.points + ' marks';
-  // 0.5.1：原来只给 3 条，桌宠想说「附近还有什么」只能拿到三条。给到 12 条并标出总数。
-  const list = recentContacts(snapshot, 12);
-  if (list.length === 0) return head;
-  return head + (zh ? ' · 最近 ' : ' · nearest ') + list.map((item) => contactLabel(item, zh)).join(zh ? '；' : ', ');
+  const list = recentContacts(snapshot, 6).filter(item => item.side !== 'point');
+  if (!list.length) return zh ? '附近未看到可定位的敌我标记' : 'no locatable contacts nearby';
+  return list.map(item => contactLabel(item, zh)).join(zh ? '；' : ', ');
 }
 
 /** 半径内最近的几条目标（跳过 5 m 以内的自身镜像噪点），按距离升序。 */
@@ -452,7 +454,8 @@ function contactLabel(item: NonNullable<BattleSnapshot['contacts']>[number], zh:
     : item.side === 'ally' ? (zh ? '友' : 'ally') : (zh ? '点' : 'mark');
   const brg = typeof item.bearingDeg === 'number' ? ' ' + bearingLabel(item.bearingDeg, zh) : '';
   const cell = typeof item.col === 'number' && typeof item.row === 'number' ? ' ' + gridLabel(item.col, item.row, zh) : '';
-  return side + ' ' + iconLabel(item.icon) + ' ' + item.distM + ' m' + brg + cell;
+  const dist = approxDistance(item.distM);
+  return side + ' ' + iconLabel(item.icon) + (dist ? (zh ? ' 约 ' : ' about ') + dist : (zh ? ' 在近处' : ' very close')) + brg + cell;
 }
 
 /** /indicators 的 army 只有 tank / air 两种，翻成中文给播报用。 */
@@ -471,78 +474,35 @@ export function armyLabel(army: string, lang: Lang): string {
  * 占领信息只能按需截图 OCR（wt_vision_probe），没采过就写"未采集"，
  * 不能拿图上单位数冒充占点情况。
  */
+export function battleTheaterLabel(snapshot: BattleSnapshot, lang: Lang): string {
+  const fact = snapshot.theater;
+  const zh = lang !== 'en';
+  if (!fact || fact.mode === 'unknown') {
+    const reason = fact?.reason;
+    const detail = reason === 'waiting-for-vehicle' ? (zh ? '尚未确认首发载具' : 'opening vehicle not confirmed')
+      : reason === 'unknown-opening-type' ? (zh ? '首发类型未识别' : 'unrecognized opening vehicle')
+        : reason === 'inconsistent-opening' ? (zh ? '首发读数不一致' : 'inconsistent opening readings')
+          : (zh ? '未观察到开局' : 'opening not observed');
+    return (zh ? '未知（' : 'unknown (') + detail + (zh ? '）' : ')');
+  }
+  const names = zh ? { ground: '陆战', air: '空战', naval: '海战' } : { ground: 'ground battle', air: 'air battle', naval: 'naval battle' };
+  const platform = zh ? { ground: '地面载具', rotorcraft: '直升机', 'fixed-wing': '固定翼飞机', ship: '舰艇' }
+    : { ground: 'ground vehicle', rotorcraft: 'helicopter', 'fixed-wing': 'fixed-wing aircraft', ship: 'ship' };
+  return zh ? names[fact.mode] + '（首发' + platform[fact.platform] + '推断）'
+    : names[fact.mode] + ' (inferred from opening ' + platform[fact.platform] + ')';
+}
+
 export function situationLine(snapshot: BattleSnapshot, lang: Lang): string {
   const zh = lang !== 'en';
-  const bits: string[] = [
-    zh ? '图上 ' + snapshot.enemies + ' 敌 / ' + snapshot.allies + ' 友' : snapshot.enemies + 'E / ' + snapshot.allies + 'F on map',
-  ];
-  if (snapshot.points !== undefined && snapshot.points > 0) {
-    bits.push((zh ? '目标点 ' : 'objective marks ') + snapshot.points);
-  }
-  const objectives = snapshot.objectives;
-  if (objectives && objectives.length > 0) {
-    // 0.5.1：目标全列、原文不动。只列前三条并各切 32 字，会把「A 点」「B 点」之外的目标整段吞掉。
-    bits.push((zh ? '目标 ' : 'objectives ') + objectives.join(' / '));
-  }
-  // 占领点优先用端口给的 capture_zone（字母标签 + 格号），OCR 线索只在端口没给时补位。
-  const zones = snapshot.zones ?? [];
-  if (zones.length > 0) {
-    bits.push((zh ? '占领点 ' : 'zones ') + zones.map((zone) => zoneBrief(zone, zh)).join(' / '));
-  } else if (snapshot.zoneHints && snapshot.zoneHints.length > 0) {
-    bits.push((zh ? '占点 ' : 'capture ') + snapshot.zoneHints.join(' / '));
-  } else if (!objectives || objectives.length === 0) {
-    bits.push(zh ? '占点 未采集' : 'capture points not scanned');
-  }
-  return bits.join(' · ');
+  if (snapshot.readings?.mapKnown === false) return zh ? '地图对象未知（未读取或不可用）' : 'map objects unknown (not read or unavailable)';
+  const bits = [tacticalDeployment(snapshot, lang)];
+  if (captureZones(snapshot).length) bits.push(tacticalZones(snapshot, lang, false));
+  if (snapshot.theater?.mode === 'air' && snapshot.objectives?.length) bits.push((zh ? '任务：' : 'Objectives: ') + snapshot.objectives.slice(0, 2).join(' / '));
+  return bits.join(zh ? ' · ' : ' / ');
 }
 
-/**
- * 占领点的短标签：字母 + 格号 + 控制方。
- *
- * 控制方来自客户端配色（敌红 / 友蓝），判不出来时一个字都不加；
- * 格号同样只在算得出来时出现，不拿别的坐标冒充。
- */
-function zoneBrief(zone: MapZone, zh: boolean): string {
-  const bits: string[] = [zone.label];
-  if (zone.col !== undefined && zone.row !== undefined) bits.push(gridLabel(zone.col, zone.row, zh));
-  const owner = zone.side === 'enemy' ? (zh ? '敌控' : 'enemy-held')
-    : zone.side === 'ally' ? (zh ? '我控' : 'ours')
-      : zone.side === 'self' ? (zh ? '自己' : 'own')
-        : '';
-  if (owner) bits.push(owner);
-  return bits.join(' ');
-}
-
-/**
- * 占领点一行：端口直接给的 capture_zone（字母标签、格号、世界坐标）。
- *
- * 8111 只给点的位置与标签，不给占领进度、占领方与谁在占；那部分只能按需截图 OCR
- * （wt_vision_probe），没采过就明说未采集，不拿别的数据冒充。
- */
 export function zonesLine(snapshot: BattleSnapshot, lang: Lang): string {
-  const zh = lang !== 'en';
-  const zones = snapshot.zones ?? [];
-  const hints = snapshot.zoneHints ?? [];
-  if (zones.length === 0) {
-    if (hints.length > 0) return (zh ? '端口未给占领点；OCR 线索 ' : 'no zones from the port; OCR hints ') + hints.join(' / ');
-    return zh ? '端口未给占领点：/map_obj.json 里没有 capture_zone' : 'no capture zones in /map_obj.json';
-  }
-  const items = zones.map((zone) => {
-    const parts: string[] = [];
-    if (zone.col !== undefined && zone.row !== undefined) parts.push(gridLabel(zone.col, zone.row, zh));
-    const owner = zone.side === 'enemy' ? (zh ? '敌方控制' : 'enemy-held')
-      : zone.side === 'ally' ? (zh ? '我方控制' : 'ours')
-        : zone.side === 'self' ? (zh ? '自己控制' : 'own')
-          : '';
-    if (owner) parts.push(owner);
-    if (zone.worldX !== undefined && zone.worldY !== undefined) parts.push('X ' + zone.worldX + ' / Y ' + zone.worldY + ' m');
-    return zone.label + (parts.length > 0 ? ' ' + parts.join(' · ') : '');
-  });
-  const head = (zh ? '占领点 ' + zones.length + ' 个：' : zones.length + ' capture zones: ') + items.join(zh ? ' / ' : ' | ');
-  const tail = hints.length > 0
-    ? (zh ? '；OCR 线索 ' : '; OCR hints ') + hints.join(' / ')
-    : (zh ? '；控制方按客户端配色判定，占领进度端口不给，需要时用 wt_vision_probe 截图兜底' : '; ownership comes from the client colors, progress is not exposed by the port — use wt_vision_probe when needed');
-  return head + tail;
+  return tacticalZones(snapshot, lang);
 }
 
 /**

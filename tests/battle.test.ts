@@ -158,8 +158,9 @@ describe('战局状态机', () => {
     expect(await watcher.poll()).toEqual([]);
     clock += 1_500;
     const second = await watcher.poll();
-    expect(second.map((event) => event.kind)).toEqual(['death', 'behind']);
-    expect(watcher.tally.deaths).toBe(2);
+    expect(second.map((event) => event.kind)).toEqual(['death']);
+    expect(watcher.confirmedDeathCount).toBe(0);
+    expect(watcher.inferredDeathCount).toBe(2);
   });
 
   it('/indicators 缺 valid 字段时不当成阵亡', async () => {

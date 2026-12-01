@@ -9,6 +9,8 @@ export interface BattleRecord {
   vehicle: string;
   kills: number;
   deaths: number;
+  /** 只有新版本会写入；旧存档原样保留。 */
+  inferredDeaths?: number;
   /** 时长（秒）。 */
   seconds: number;
   startedAt: number;
@@ -104,6 +106,7 @@ export function formatBattleLine(record: BattleRecord): string {
   const bits = ['#' + record.seq];
   if (record.vehicle) bits.push(record.vehicle);
   bits.push(record.kills + ' 杀 ' + record.deaths + ' 死');
+  if (typeof record.inferredDeaths === 'number' && record.inferredDeaths > 0) bits.push('仪表推断 ' + record.inferredDeaths + '（未确认）');
   if (minutes > 0) bits.push(minutes + ' 分钟');
   if (record.endedAt > 0) bits.push(clockLabel(record.endedAt));
   return bits.join(' · ');

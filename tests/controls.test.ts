@@ -80,7 +80,7 @@ describe('读取范围是实际请求闸门', () => {
       r.routes['/indicators'] = { valid: true, type: 'fixture-plane' }; r.tick(); await r.poll();
     }
     if (outlet === 'behind') expect(r.host.events.filter(e => e.type === 'wt.behind')).toEqual([]);
-    if (outlet === 'manual') expect(await r.call('wt_commentary', { mode: 'urge' })).toContain('击毁未知');
+    if (outlet === 'manual') expect(await r.call('wt_commentary', { mode: 'urge' })).toContain('顺逆风未明');
     if (outlet === 'result') {
       r.routes['/mission.json'] = { status: 'ended' }; r.tick(); await r.poll();
       const event = r.host.events.find(e => e.type === 'wt.result');
@@ -195,12 +195,37 @@ describe('主动播报与手动读取分离', () => {
     const snapshot = { vehicle: 'fixture-plane', speed: 0, altitude: 0, enemies: 0, allies: 0, army: '', mode: '' };
     await (r.world as any).handleBattleEvent({ ...event, snapshot });
     expect(r.host.events).toEqual([]);
-    expect(await r.call('wt_commentary')).toContain('fixture-plane');
+    expect(await r.call('wt_commentary')).toContain('未看到可定位的敌我标记');
   });
   it('关闭定时战况仍允许手动讲解', async () => {
     const r = rig({ broadcastCommentary: false, chatterLevel: 'commentary' }); await r.world.start(r.host); await r.poll(); r.host.events.length = 0;
     await (r.world as any).commentaryOnce(); expect(r.host.events).toEqual([]);
-    expect(await r.call('wt_commentary')).toContain('fixture-plane');
+    expect(await r.call('wt_commentary')).toContain('未看到可定位的敌我标记');
+  });
+});
+
+describe('实战反馈：严格的播报档位', () => {
+  it('重要只发进出、个人击毁和确认阵亡；详解才发全场与定时阵线', async () => {
+    const r = rig({ chatterLevel: 'important', broadcastHud: true, broadcastWarnings: true, broadcastMapChanges: true });
+    await r.world.start(r.host); await r.poll(); r.host.events.length = 0;
+    const snap = { vehicle: 'fixture-plane', speed: 10, altitude: 20, enemies: 11, allies: 9, army: '', mode: '' };
+    const handle = (e: object) => (r.world as any).handleBattleEvent({ ...e, snapshot: snap });
+    await handle({ kind: 'enter' });
+    await handle({ kind: 'kill', total: 1, streak: 1, detail: 'Ace destroyed Bob (M4A1)' });
+    await handle({ kind: 'death', total: 1, source: 'feed', killer: 'Bob' });
+    await handle({ kind: 'hud', detail: '全场事件样本' });
+    await handle({ kind: 'behind', kills: 0, deaths: 3 });
+    await (r.world as any).commentaryOnce();
+    await handle({ kind: 'leave', summary: { kills: 1, deaths: 1, seconds: 40 } });
+    expect(r.host.events.map(e => e.type)).toEqual(['wt.battle_started','wt.kill','wt.death','wt.result']);
+    const manual = await r.call('wt_battle_state',{ fields:'situation' });
+    expect(manual).toContain('可定位');
+    r.cfg.chatterLevel = 'commentary'; r.host.events.length = 0;
+    await handle({ kind:'hud', detail:'全场事件样本' });
+    await (r.world as any).commentaryOnce();
+    expect(r.host.events.map(e => e.type)).toEqual(['wt.commentary','wt.commentary']);
+    expect(r.host.events[0].origin).toBe('external');
+    expect(r.host.events[1].text).not.toMatch(/\d+\s*敌|\d+\s*友/);
   });
 });
 

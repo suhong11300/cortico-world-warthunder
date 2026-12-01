@@ -14,11 +14,14 @@ import { FakeHost } from './helpers/fake-host.ts';
 interface Routes {
   state?: unknown;
   indicators?: unknown;
-  hud?: { events: Array<{ id: number; msg?: string }>; damage: Array<{ id: number; msg?: string }> };
+  hud?: { events: Array<{ id: number; msg?: string }>; damage: Array<{ id: number; time?: number; msg?: string }> };
   map?: unknown[];
   chat?: Array<{ id: number; msg?: string; sender?: string; enemy?: boolean; mode?: string }>;
   mission?: unknown;
   mapInfo?: unknown;
+  mapInfoUnavailable?: boolean;
+  mapObjectsUnavailable?: boolean;
+  hudUnavailable?: boolean;
   broken?: boolean;
 }
 
@@ -31,6 +34,7 @@ function fakeFetch(read: () => Routes, capture?: string[]): typeof globalThis.fe
     if (routes.broken) return { ok: false, status: 500, text: async () => 'boom' };
     let body: unknown = {};
     if (url.includes('/hudmsg')) {
+      if (routes.hudUnavailable) return { ok: false, status: 503 };
       const evt = Number((url.match(/lastEvt=(-?\d+)/) ?? [])[1] ?? -1);
       const dmg = Number((url.match(/lastDmg=(-?\d+)/) ?? [])[1] ?? -1);
       const hud = routes.hud ?? { events: [], damage: [] };
@@ -43,10 +47,12 @@ function fakeFetch(read: () => Routes, capture?: string[]): typeof globalThis.fe
     } else if (url.includes('/indicators')) {
       body = routes.indicators ?? {};
     } else if (url.includes('/map_obj.json')) {
+      if (routes.mapObjectsUnavailable) return { ok: false, status: 503 };
       body = routes.map ?? [];
     } else if (url.includes('/mission.json')) {
       body = routes.mission ?? {};
     } else if (url.includes('/map_info.json')) {
+      if (routes.mapInfoUnavailable) return { ok: false, status: 503 };
       body = routes.mapInfo ?? {};
     }
     return { ok: true, status: 200, text: async () => JSON.stringify(body) };
@@ -90,9 +96,18 @@ const dirs: string[] = [];
 beforeEach(() => {
   scratchDir = mkdtempSync(join(tmpdir(), 'wt-scratch-'));
 });
+/**
+ * Windows 涓婅娴嬩唬鐮佺殑寮傛灏惧反锛堣瀵熻€呯殑璁℃椂鍣ㄣ€佹鍦ㄥ啓鐨勪复鏃舵枃浠讹級鍙兘杩樺湪寰€杩欎簺鐩綍閲屽啓锛? * 鐩存帴 rmSync 浼氭姏 ENOTEMPTY锛屾妸閫氳繃鐨勭敤渚嬫樉绀烘垚澶辫触銆傞噸璇曞嚑娆″啀鏀惧純锛屾竻鐞嗗け璐ヤ笉鍐嶅啋鍏呮柇瑷€澶辫触銆? */
+function rmQuiet(dir: string): void {
+  const nap = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 40; i++) {
+    try { rmSync(dir, { recursive: true, force: true }); return; } catch { Atomics.wait(nap, 0, 0, 50); }
+  }
+  try { rmSync(dir, { recursive: true, force: true }); } catch { /* 鍒犱笉鎺夊氨鐣欑潃锛屼笉鎺╃洊鐢ㄤ緥鏈韩 */ }
+}
 afterEach(() => {
-  rmSync(scratchDir, { recursive: true, force: true });
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  rmQuiet(scratchDir);
+  for (const dir of dirs.splice(0)) rmQuiet(dir);
 });
 
 interface Rig {
@@ -298,12 +313,40 @@ describe('挂载与播报', () => {
     await pollOnce(world);
     expect(host.events.at(-1)?.type).toBe('wt.kill');
 
-    // 连拍两轮才确认阵亡：单拍失效可能只是切视角或换载具。
-    routes.indicators = { valid: false, speed: 0, altitude: 0, type: 'P-51D-30' };
-    await pollOnce(world);
+    // 战报直接确认阵亡时立即播报，不需要等仪表失效。
+    routes.hud.damage.push({ id: 4, msg: 'Enemy1 destroyed Ace (P-51D-30)' });
     await pollOnce(world);
     expect(host.events.at(-1)?.type).toBe('wt.death');
+    expect(host.events.at(-1)?.meta).toMatchObject({ total: 1, killer: 'Enemy1' });
     await world.stop();
+  });
+
+  it('P0: late feed confirms an inferred death once and only then announces the killer', async () => {
+    const routes: Routes = { state: inBattle, indicators: flying, hud: { events: [], damage: [] } };
+    const { world, host } = await boot({ playerName: 'Ace' }, () => routes);
+    const deaths = () => host.events.filter((event) => event.type === 'wt.death');
+    try {
+      await pollOnce(world);
+      routes.indicators = { valid: false, type: 'P-51D-30' };
+      await pollOnce(world);
+      expect(await call(world, 'wt_battle_state', { fields: 'tally' })).toContain('阵亡 0');
+      await pollOnce(world);
+      expect(deaths()).toHaveLength(0);
+      const inferred = await call(world, 'wt_battle_state', { fields: 'tally' });
+      expect(inferred).toContain('阵亡 0');
+
+      routes.hud = { events: [], damage: [{ id: 5, time: 30, msg: 'Enemy1 destroyed Ace (P-51D-30)' }] };
+      await pollOnce(world);
+      await pollOnce(world);
+      expect(deaths()).toHaveLength(1);
+      expect(deaths()[0].meta).toMatchObject({ total: 1, killer: 'Enemy1', attribution: 'feed-self' });
+      expect(inferred).toContain('仪表推断 1');
+      const confirmed = await call(world, 'wt_battle_state', { fields: 'tally' });
+      expect(confirmed).toContain('阵亡 1');
+      expect(confirmed).not.toContain('仪表推断');
+    } finally {
+      await world.stop();
+    }
   });
 
   it('关掉自动播报后连欢迎语也静默，后台仍可采样', async () => {
@@ -422,6 +465,46 @@ describe('工具', () => {
     const menu = await boot({}, () => ({ state: inMenu, indicators: { valid: false }, mission: { status: 'running' }, mapInfo: { valid: false } }));
     expect(await call(menu.world, 'wt_battle_state')).toContain('不在战局');
     await menu.world.stop();
+  });
+
+  it('P0: no match or HUD polling when map info fails with only a running mission', async () => {
+    const routes: Routes = {
+      state: { valid: false },
+      indicators: { valid: true, army: 'tank', type: 'tankModels/it_centauro_rgo_120', speed: 0 },
+      mission: { status: 'running', objectives: [{}] },
+      mapInfo: { valid: false },
+      map: [],
+    };
+    const seen: string[] = [];
+    const { world, host } = await boot({}, () => routes, seen);
+    try {
+      expect(await call(world, 'wt_battle_state')).toContain('不在战局');
+      routes.mapInfoUnavailable = true;
+      await pollOnce(world);
+      expect(await call(world, 'wt_battle_state')).toBe('遥测在线,但战局状态未知(部分端点不可用)。');
+      expect(host.events.map((event) => event.type)).toEqual(['wt.ready']);
+      expect(seen.some((url) => url.includes('/hudmsg'))).toBe(false);
+
+      routes.mapInfoUnavailable = false;
+      routes.mapInfo = { valid: true };
+      await pollOnce(world);
+      expect(host.events.filter((event) => event.type === 'wt.battle_started')).toHaveLength(1);
+      expect(await call(world, 'wt_battle_state', { fields: 'tally' })).toContain('阵亡 0');
+
+      routes.mapInfoUnavailable = true;
+      const before = host.events.length;
+      seen.length = 0;
+      await pollOnce(world);
+      expect(await call(world, 'wt_battle_state', { fields: 'tally' })).toBe('遥测在线,但战局状态未知(部分端点不可用)。');
+      expect(host.events).toHaveLength(before);
+      expect(seen.some((url) => url.includes('/hudmsg'))).toBe(false);
+
+      routes.mapInfoUnavailable = false;
+      await pollOnce(world);
+      expect(host.events.filter((event) => event.type === 'wt.battle_started')).toHaveLength(1);
+    } finally {
+      await world.stop();
+    }
   });
 
   it('wt_commentary 手动解说会推一条事件', async () => {
@@ -702,6 +785,30 @@ describe('隐私与副作用闸', () => {
     await world.stop();
   });
 
+  it('票数 OCR 仅同局且新鲜，查询与详解均不主动截图', async () => {
+    let now = 80_000;
+    const routes: Routes = { state: inBattle, indicators: flying, mapInfo: { valid: true }, mission: { status: 'running' }, map: [] };
+    const fake = visionSpawn('我方剩余票数 1800\n敌方剩余票数 800', []);
+    const { world } = await boot({ visionMode: 'probe', chatterLevel: 'commentary' }, () => routes, undefined, fake.impl);
+    (world as any).opts.now = () => now;
+    try {
+      await pollOnce(world);
+      expect(await call(world, 'wt_battle_state', {fields:'tickets'})).toContain('未识别');
+      await (world as any).commentaryOnce();
+      expect(fake.calls).toHaveLength(0);
+      expect(await call(world, 'wt_vision_probe')).toContain('画面估计我方剩余票数较多');
+      const ticket = await call(world, 'wt_battle_state', { fields:'tickets' });
+      expect(ticket).toContain('画面估计我方剩余票数较多');
+      expect(ticket).not.toMatch(/1800|800/);
+      now += 15_001;
+      expect(await call(world, 'wt_battle_state', {fields:'tickets'})).toContain('未识别');
+      await call(world, 'wt_vision_probe');
+      routes.mapInfo = { valid: false }; await pollOnce(world);
+      routes.mapInfo = { valid: true }; await pollOnce(world);
+      expect(await call(world, 'wt_battle_state', { fields:'tickets' })).toContain('未识别');
+    } finally { await world.stop(); }
+  });
+
   it('visionKeepShot 打开时才保留截图', async () => {
     const shots: string[] = [];
     const fake = visionSpawn('胜利', shots);
@@ -728,16 +835,18 @@ describe('隐私与副作用闸', () => {
     await world.stop();
   });
 
-  it('按需截图后占点线索进入战况行', async () => {
-    const shots: string[] = [];
-    const fake = visionSpawn('A 点 占领中', shots);
-    const { world } = await boot({ visionMode: 'probe' }, () => ({ state: inBattle }), undefined, fake.impl);
-    await (world as any).pollOnce();
-    const probe = await call(world, 'wt_vision_probe');
-    expect(probe).toContain('占点线索:A 点 占领中');
-    const out = await call(world, 'wt_battle_state', { fields: 'situation' });
-    expect(out).toContain('占点 A 点 占领中');
-    await world.stop();
+  it('空战不开占点推断，OCR 仍可按需识别票数', async () => {
+    const fake = visionSpawn('A 点 占领中', []);
+    const routes: Routes = {state:inMenu, mapInfo:{valid:false}, mission:{status:'running'}};
+    const { world } = await boot({visionMode:'probe'}, () => routes, undefined, fake.impl);
+    try {
+      await pollOnce(world);
+      routes.state=inBattle; routes.mapInfo={valid:true};
+      routes.indicators={valid:true, army:'air', type:'aircraftModels/su_30mk2v_venezuela'};
+      await pollOnce(world); await pollOnce(world);
+      expect(await call(world, 'wt_vision_probe')).not.toContain('有陆战占点画面线索');
+      expect(await call(world, 'wt_battle_state', { fields:'zones' })).toContain('空战不分析占领点');
+    } finally { await world.stop(); }
   });
 
   it('占领点由端口直接给出,不需要截图', async () => {
@@ -751,10 +860,10 @@ describe('隐私与副作用闸', () => {
     const mapInfo = { valid: true, map_min: [0, 0], map_max: [1000, 1000], grid_zero: [0, 1000], grid_steps: [100, 100] };
     const { world } = await boot({ visionMode: 'probe' }, () => ({ state: inBattle, map, mapInfo }), undefined, fake.impl);
     const out = await call(world, 'wt_battle_state', { fields: 'zones' });
-    expect(out).toContain('占领点 2 个');
+    expect(out).toContain('A 点 在你地图左方约 300 m');
     expect(out).toContain('敌方控制');
     expect(out).toContain('我方控制');
-    expect(out).toContain('格 ');
+    expect(out).not.toMatch(/\d+ 个|X .*Y/);
     // 端口已经给的点位不该再触发截图。
     expect(fake.calls.length).toBe(0);
     await world.stop();
@@ -934,4 +1043,204 @@ describe('赛后复盘：离场存档、可辨认第几把', () => {
     expect(log).toContain('3 杀 1 死');
     await world.stop();
   });
+});
+
+describe('P1 current-map, confirmed deaths and attribution', () => {
+  const own = { icon: 'Player', type: 'ground_model', x: 0.5, y: 0.5, 'color[]': [250, 200, 30] };
+  const unit = { icon: 'MediumTank', type: 'ground_model', x: 0.6, y: 0.5, 'color[]': [250, 12, 0] };
+  const zone = (color: number[]) => ({ icon: 'capture_zone', type: 'capture_zone', zone_id: 1, zone_label: 'A', x: 0.5, y: 0.5, 'color[]': color });
+  const live = (): Routes => ({ state: inBattle, indicators: flying, mission: { status: 'running' }, mapInfo: { valid: true }, map: [], hud: { events: [], damage: [] } });
+
+  it('P1 map object failure is unknown, distinct from a real empty read', async () => {
+    const routes = live(); routes.map = [own, unit];
+    const { world } = await boot({}, () => routes);
+    try {
+      expect(await call(world, 'wt_battle_state', { fields: 'situation' })).toContain('可见敌方标记在地图中路');
+      routes.mapObjectsUnavailable = true;
+      const failed = await call(world, 'wt_battle_state', { fields: 'situation,zones' });
+      expect(failed).toContain('地图对象未知');
+      expect(failed).not.toContain('图上 0 敌');
+      routes.mapObjectsUnavailable = false; routes.map = [];
+      expect(await call(world, 'wt_battle_state', { fields: 'situation' })).toContain('未看到可定位的敌我标记');
+    } finally { await world.stop(); }
+  });
+
+  it('P1 only confirmed deaths enter the result and replay tally', async () => {
+    const routes = live();
+    const { world, host } = await boot({ playerName: 'Ace' }, () => routes);
+    try {
+      await pollOnce(world);
+      routes.indicators = { valid: false };
+      await pollOnce(world); await pollOnce(world);
+      const live = await call(world, 'wt_battle_state', { fields: 'tally' });
+      expect(live).toContain('阵亡 0');
+      expect(live).toContain('仪表推断 1');
+      routes.mapInfo = { valid: false };
+      await pollOnce(world);
+      const result = host.events.find(e => e.type === 'wt.result');
+      expect(result?.meta).toMatchObject({ deaths: 0, inferredDeaths: 1 });
+      const log = await call(world, 'wt_battle_log');
+      expect(log).toContain('0 杀 0 死');
+      expect(log).toContain('仪表推断 1');
+    } finally { await world.stop(); }
+  });
+
+  it('P1 absent map data is not evidence of an inferred death', async () => {
+    const routes = live(); routes.map = [own];
+    const { world } = await boot({ playerName: 'Ace' }, () => routes);
+    try {
+      await pollOnce(world);
+      routes.mapObjectsUnavailable = true;
+      routes.indicators = { valid: false };
+      await pollOnce(world); await pollOnce(world);
+      const tally = await call(world, 'wt_battle_state', { fields: 'tally' });
+      expect(tally).toContain('阵亡 0');
+      expect(tally).not.toContain('仪表推断');
+    } finally { await world.stop(); }
+  });
+
+  it('P1 map events are opt-in, stable, scoped and independent of raw HUD messages', async () => {
+    const routes = live(); routes.mapInfo = { valid:false }; routes.state=inMenu;
+    const { world, host, cfg } = await boot({ chatterLevel:'commentary', broadcastMapChanges: true, readHud: false }, () => routes);
+    const mapEvents = () => host.events.filter(e => e.meta?.sourceEndpoint === '/map_obj.json');
+    try {
+      await pollOnce(world);
+      routes.mapInfo={valid:true}; routes.state=inBattle;
+      routes.indicators={valid:true, army:'tank', type:'tankModels/it_c1_ariete_certezza'};
+      routes.map=[own,zone([23,77,255])];
+      await pollOnce(world); await pollOnce(world);
+      routes.map = [own, zone([250, 12, 0]), unit, { ...unit, x: 0.7 }];
+      await pollOnce(world);
+      expect(mapEvents()).toHaveLength(0);
+      await pollOnce(world); await pollOnce(world);
+      expect(mapEvents()).toHaveLength(1);
+      expect(mapEvents()[0]).toMatchObject({ type: 'wt.commentary', origin: 'internal' });
+      expect(mapEvents()[0].text).toContain('A');
+      expect(mapEvents()[0].text).toContain('A 点改为敌方控制');
+      expect(mapEvents()[0].text).not.toContain('标记');
+      routes.mapObjectsUnavailable = true; await pollOnce(world);
+      routes.mapObjectsUnavailable = false; routes.map = [own, zone([23, 77, 255])];
+      await pollOnce(world); await pollOnce(world);
+      expect(mapEvents()).toHaveLength(1);
+      cfg.broadcastHud = false;
+      routes.map = [own, zone([250, 12, 0])];
+      await pollOnce(world); await pollOnce(world);
+      expect(mapEvents()).toHaveLength(1);
+    } finally { await world.stop(); }
+  });
+
+  it('P1 attribution diagnostics distinguish format, target and nickname from HTTP failure', async () => {
+    const routes = live();
+    const { world } = await boot({ playerName: 'Ace' }, () => routes);
+    try {
+      await pollOnce(world);
+      routes.hud!.damage = [
+        { id: 1, time: 10, msg: 'Other destroyed Someone (M4A1)' },
+        { id: 2, time: 20, msg: 'Ace destroyed Target' },
+        { id: 3, time: 30, msg: 'Ace 击毁 Target (M4A1)' },
+      ];
+      await pollOnce(world);
+      const status = await call(world, 'wt_status');
+      expect(status).toContain('窗口新日志 3');
+      expect(status).toContain('非击毁格式 1');
+      expect(status).toContain('目标过滤 1');
+      expect(status).toContain('昵称未匹配 1');
+      expect(status).not.toContain('Someone');
+      routes.hudUnavailable = true; await pollOnce(world);
+      expect(await call(world, 'wt_status')).toContain('战果日志不可读');
+    } finally { await world.stop(); }
+  });
+});
+describe('opening vehicle determines the whole battle theater', () => {
+  const field = (army: string, type: string) => ({ valid: true, army, type, speed: 100 });
+  const map = { valid: true, map_min: [-5000, -4000], map_max: [7000, 6000] };
+
+  it.each([
+    ['tank', 'tankModels/it_c1_ariete_certezza', '陆战', '地面载具'],
+    ['air', 'aircraftModels/ka_52', '陆战', '直升机'],
+    ['air', 'aircraftModels/su_30mk2v_venezuela', '空战', '固定翼飞机'],
+    ['ship', 'shipModels/uk_battlecruiser_hood', '海战', '舰艇'],
+  ])('OPENING: %s / %s is classified from the first confirmed vehicle', async (army, type, theater, platform) => {
+    const routes: Routes = { state: { valid: false }, mission: { status: 'running' }, mapInfo: { valid: false }, map: [] };
+    const { world, host } = await boot({}, () => routes);
+    try {
+      await pollOnce(world);
+      routes.mapInfo = map;
+      routes.indicators = field('air', 'aircraftModels/dummy_plane');
+      await pollOnce(world);
+      expect(host.events.filter(e => e.type === 'wt.battle_started')).toHaveLength(0);
+      routes.indicators = field(army, type);
+      await pollOnce(world);
+      await pollOnce(world);
+      await pollOnce(world);
+      const out = await call(world, 'wt_battle_state', { fields: 'mode' });
+      expect(out).toContain('模式：' + theater);
+      expect(out).toContain('首发' + platform);
+      const scale = await call(world, 'wt_battle_state', { fields: 'map_scale' });
+      expect(scale).toContain('12 × 10 km');
+      const entered = host.events.filter(e => e.type === 'wt.battle_started');
+      expect(entered).toHaveLength(1);
+      expect(entered[0].text).toContain(theater);
+    } finally { await world.stop(); }
+  });
+
+  it('OPENING: later aircraft do not turn a tank-opening battle into an air battle; a new battle resets it', async () => {
+    const routes: Routes = { state: { valid: false }, mission: { status: 'running' }, mapInfo: { valid: false }, map: [] };
+    const { world } = await boot({}, () => routes);
+    try {
+      await pollOnce(world);
+      routes.mapInfo = map;
+      routes.indicators = field('tank', 'tankModels/it_c1_ariete_certezza');
+      await pollOnce(world); await pollOnce(world);
+      routes.indicators = field('air', 'aircraftModels/su_30mk2v_venezuela');
+      await pollOnce(world); await pollOnce(world);
+      expect(await call(world, 'wt_battle_state', { fields: 'mode' })).toContain('模式：陆战');
+      const vehicle = await call(world, 'wt_battle_state', { fields: 'vehicle' });
+      expect(vehicle).toContain('su_30mk2v_venezuela');
+      expect(vehicle).not.toContain('空战');
+      routes.mapInfo = { valid: false }; await pollOnce(world);
+      routes.mapInfo = map; await pollOnce(world); await pollOnce(world);
+      expect(await call(world, 'wt_battle_state', { fields: 'mode' })).toContain('模式：空战');
+    } finally { await world.stop(); }
+  });
+
+  it('OPENING: joining mid-match leaves theater unknown, even though the current aircraft is known', async () => {
+    const routes: Routes = { state: { valid: false }, mission: { status: 'running' }, mapInfo: map, map: [], indicators: field('air', 'aircraftModels/su_30mk2v_venezuela') };
+    const { world } = await boot({}, () => routes);
+    try {
+      await pollOnce(world); await pollOnce(world);
+      expect(await call(world, 'wt_battle_state', { fields: 'mode' })).toContain('未观察到开局');
+      expect(await call(world, 'wt_battle_state', { fields: 'map_scale' })).toContain('12 × 10 km');
+    } finally { await world.stop(); }
+  });
+
+  it('OPENING: generic aircraft type not in the catalog is not silently treated as fixed wing', async () => {
+    const routes: Routes = { state: { valid: false }, mission: { status: 'running' }, mapInfo: { valid: false }, map: [] };
+    const { world } = await boot({}, () => routes);
+    try {
+      await pollOnce(world);
+      routes.mapInfo = map;
+      routes.indicators = field('air', 'aircraftModels/unknown_model_for_test');
+      await pollOnce(world); await pollOnce(world);
+      expect(await call(world, 'wt_battle_state', { fields: 'mode' })).toContain('首发类型未识别');
+      routes.indicators = field('air', 'aircraftModels/su_30mk2v_venezuela');
+      await pollOnce(world); await pollOnce(world);
+      expect(await call(world, 'wt_battle_state', { fields: 'mode' })).toContain('首发类型未识别');
+    } finally { await world.stop(); }
+  });
+});
+
+it('OPENING: conflicting first samples cannot be reinterpreted as a later opening', async () => {
+  const routes: Routes = { state: { valid: false }, mission: { status: 'running' }, mapInfo: { valid: false }, map: [] };
+  const { world } = await boot({}, () => routes);
+  try {
+    await pollOnce(world);
+    routes.mapInfo = { valid: true };
+    routes.indicators = { valid: true, army: 'tank', type: 'tankModels/it_c1_ariete_certezza' };
+    await pollOnce(world);
+    routes.indicators = { valid: true, army: 'air', type: 'aircraftModels/su_30mk2v_venezuela' };
+    await pollOnce(world);
+    await pollOnce(world);
+    expect(await call(world, 'wt_battle_state', { fields: 'mode' })).toContain('首发读数不一致');
+  } finally { await world.stop(); }
 });

@@ -239,8 +239,8 @@ describe('8111 readings and Coopanion-facing facts', () => {
     r.routes.offline = true; const text = await r.call('wt_commentary');
     expect(text).toContain('离线'); expect(r.world.envPromptVars()['wt.battle']).not.toContain('战局中:');
   });
-  it('does not throw away an observed capture-zone HUD event', async () => {
-    const r = await worldRig();
+  it('preserves external capture-zone HUD evidence only in commentary mode', async () => {
+    const r = await worldRig(); r.cfg.chatterLevel = 'commentary';
     await r.call('wt_battle_state');
     await (r.world as any).handleBattleEvent({ kind: 'hud', detail: '我方占领了战区 A' });
     expect(r.host.events.some(x => x.text.includes('我方占领了战区 A'))).toBe(true);
@@ -279,7 +279,8 @@ describe('8111 readings and Coopanion-facing facts', () => {
     const r = await worldRig(); (r.cfg as any).llmMode = 'host'; let calls = 0;
     (r.host as any).cognition = { request: async () => { calls++; return { text: '速度100 km/h,本局100杀,这局赢了！' }; } };
     const text = await r.call('wt_commentary');
-    expect(text).toContain('未确认单位'); expect(text).not.toContain('100杀'); expect(text).not.toContain('赢了'); expect(calls).toBe(0);
+    expect(text).toContain('未看到可定位的敌我标记'); expect(text).not.toContain('100杀'); expect(text).not.toContain('赢了'); expect(calls).toBe(0);
+    expect(await r.call('wt_battle_state',{ fields:'state' })).toContain('未确认单位');
   });
   it('discards an old identity poll that finishes after a hot nickname change', async () => {
     const r = await worldRig(); await (r.world as any).pollOnce(); await Promise.resolve(); r.host.events = [];

@@ -30,11 +30,12 @@ export interface WtConfigSection {
   broadcastDeaths: boolean;
   broadcastWarnings: boolean;
   broadcastHud: boolean;
+  broadcastMapChanges: boolean;
   broadcastCommentary: boolean;
   /**
    * 播报档位。
    *
-   * quiet 只报进局与结算;important 再报击毁、阵亡、逆风(默认);commentary 才按间隔定时讲态势。
+   * quiet 进出；important 再报个人击毁、阵亡；commentary 才启用战局与地图分析。
    * 开箱默认不持续解说——桌宠一直在旁边讲话,比少说几句更烦人。
    */
   chatterLevel: 'quiet' | 'important' | 'commentary';
@@ -132,6 +133,7 @@ export const WT_DEFAULTS: WtConfigSection = {
   broadcastDeaths: true,
   broadcastWarnings: true,
   broadcastHud: true,
+  broadcastMapChanges: false,
   broadcastCommentary: true,
   chatterLevel: 'important',
   gameHost: '127.0.0.1',
@@ -187,38 +189,39 @@ interface Entry {
 }
 
 const ENTRIES: Entry[] = [
-  { key: 'worlds.wt.autoBrief', title: '自动播报', description: '开启后按下方逐项开关自动推送；关闭后仅在手动查询时输出。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.speechStyle', title: '口吻', description: '人格：由桌宠按自身人格改写；模板：按固定句式输出。两种表达使用同一份事实与数字。', prop: { type: 'string', enum: ['人格', '模板'] } },
-  { key: 'worlds.wt.broadcastLength', title: '播报详略', description: '详细：全量事实；重点：约 160 字，读数完整；简略：约 60 字，只报载具与敌我；自定义：按下一项。人格档把字数写成对桌宠的要求，由它自己压；模板档按档位选用详略定稿，不做半句截断。', prop: { type: 'string', enum: ['full', 'key', 'brief', 'custom'] } },
-  { key: 'worlds.wt.broadcastMaxChars', title: '字数上限', description: '0 表示按档位（详细不限 / 重点 160 / 简略 60 / 自定义 160）；填 20 至 500 则覆盖档位，各档都能改。', prop: { type: 'number', minimum: 0, maximum: 500, multipleOf: 10, 'x-suffix': '字' } },
-  { key: 'worlds.wt.chatterLevel', title: '播报档位', description: '安静：仅进出战局与结算；重要：增加击毁与阵亡；详解：另加定时态势。', prop: { type: 'string', enum: ['quiet', 'important', 'commentary'] } },
-  { key: 'worlds.wt.broadcastEntryExit', title: '进出战局', description: '进入与离开战局各一条。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.broadcastKills', title: '个人击毁', description: '战果日志中归因到本昵称的击毁。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.broadcastDeaths', title: '个人阵亡', description: '战果日志中的阵亡，以及按「阵亡补记」推断的阵亡。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.broadcastWarnings', title: '逆风提示', description: '观测阵亡数比击毁数多 2 次时提示一次。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.broadcastHud', title: '全场事件', description: '转发战果日志中的全场事件原文，来源标记为外部。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.broadcastCommentary', title: '定时态势', description: '按「讲解间隔」播报当前读数。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.commentaryEveryMs', title: '讲解间隔', description: '0 表示关闭定时态势；其余取值最小 5 秒。', prop: { type: 'number', minimum: 0, multipleOf: 1, 'x-scale': 1000, 'x-suffix': '秒' } },
+  { key: 'worlds.wt.autoBrief', title: '自动播报', description: '关：只回答手动查询。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.speechStyle', title: '口吻', description: '人格：桌宠改写；模板：原句直出。', prop: { type: 'string', enum: ['人格', '模板'] } },
+  { key: 'worlds.wt.broadcastLength', title: '文案详略', description: '同类态势：详细讲阵线、控点和趋势；重点挑关键项；简略只讲主句。', prop: { type: 'string', enum: ['full', 'key', 'brief', 'custom'] } },
+  { key: 'worlds.wt.broadcastMaxChars', title: '字数上限', description: '详细不限；其他档 0 用预设，20–500 字自定上限。', prop: { type: 'number', minimum: 0, maximum: 500, multipleOf: 10, 'x-suffix': '字' } },
+  { key: 'worlds.wt.chatterLevel', title: '播报档位', description: '安静：进出战局。重要：加个人击毁、阵亡。详解：再加全场事件、顺逆风及地图分析。', prop: { type: 'string', enum: ['quiet', 'important', 'commentary'] } },
+  { key: 'worlds.wt.broadcastEntryExit', title: '进出战局', description: '进局、离场各播一次。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.broadcastKills', title: '个人击毁', description: '已归因给你的击毁。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.broadcastDeaths', title: '个人阵亡', description: '仅播战报确认的阵亡。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.broadcastWarnings', title: '顺逆风提示', description: '详解档：看控点和我方可见推进。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.broadcastHud', title: '全场事件', description: '详解档：转发全场战报。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.broadcastMapChanges', title: '点位易手', description: '详解档：仅报持续变色的陆战占点。需开地图读取与全场事件。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.broadcastCommentary', title: '定时地图分析', description: '仅详解档。内容多少按文案详略。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.commentaryEveryMs', title: '地图分析间隔', description: '0 不定时播；最少 5 秒。', prop: { type: 'number', minimum: 0, multipleOf: 1, 'x-scale': 1000, 'x-suffix': '秒' } },
   { key: 'worlds.wt.battleHistoryKeep', title: '复盘保留', description: '离场时存档保留的局数，上限 5；0 表示不保留明细，仅推进编号。', prop: { type: 'number', minimum: 0, maximum: 5, multipleOf: 1, 'x-suffix': '局' } },
   { key: 'worlds.wt.language', title: '语言', description: '播报与提示词使用的语言。', prop: { type: 'string', enum: ['zh', 'en'] } },
-  { key: 'worlds.wt.playerName', title: '游戏昵称', description: '仅归因此昵称的击毁，须与游戏内一致（含中队标签）；留空只统计阵亡。', prop: { type: 'string' } },
-  { key: 'worlds.wt.gameHost', title: '遥测地址', description: '8111 服务地址，本机为 127.0.0.1。', prop: { type: 'string' } },
+  { key: 'worlds.wt.playerName', title: '游戏昵称', description: '用游戏内昵称；留空不认领战果。', prop: { type: 'string' } },
+  { key: 'worlds.wt.gameHost', title: '遥测地址', description: '本机填 127.0.0.1。', prop: { type: 'string' } },
   { key: 'worlds.wt.gamePort', title: '遥测端口', description: '默认 8111。', prop: { type: 'number' } },
-  { key: 'worlds.wt.textEncoding', title: '文本编码', description: '中文客户端为 GBK；auto 先按 UTF-8 解码，出现替换字符改用 GBK。', prop: { type: 'string', enum: ['auto', 'utf-8', 'gbk'] } },
-  { key: 'worlds.wt.pollMs', title: '轮询间隔', description: '范围 0.8 至 30。', prop: { type: 'number', minimum: 800, maximum: 30000, multipleOf: 1, 'x-scale': 1000, 'x-suffix': '秒' } },
-  { key: 'worlds.wt.readTelemetry', title: '8111 总闸', description: '关闭后所有端点均不访问，也不使用缓存读数。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.readVehicle', title: '载具与仪表', description: '读 /state 与 /indicators：载具型号、速度、高度、车组、弹药与存活状态。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.readMap', title: '地图与标记', description: '读 /map_info.json 与 /map_obj.json：格网参数、自身坐标与图上敌我图标。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.readMission', title: '任务状态', description: '读 /mission.json：判定在局与离局。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.readHud', title: '战果日志', description: '读 /hudmsg：归因击毁与阵亡。关闭后战绩为未知。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.readChat', title: '对局聊天', description: '读 /gamechat：聊天原文与翻译。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.inferDeathFromIndicators', title: '阵亡补记', description: '战果日志无对应阵亡行时，按仪表由有效转失效的边沿补记一次；侦察无人机、炮手与观战视角不计。', prop: { type: 'boolean' } },
-  { key: 'worlds.wt.visionMode', title: '截图 OCR', description: '关闭：不截图。按需：只有调用 wt_vision_probe（例如被问占领情况）才截一次，平时不采集、不占性能。8111 没有占领端点，占点与计分板文字只能来自画面。', prop: { type: 'string', enum: ['off', 'probe'] } },
-  { key: 'worlds.wt.visionRegion', title: '截图区域', description: 'x,y,w,h；留空为整屏。', prop: { type: 'string' } },
-  { key: 'worlds.wt.chatLines', title: '翻译条数', description: '单次读取并翻译的聊天条数上限。', prop: { type: 'number', minimum: 1, maximum: 40 } },
-  { key: 'worlds.wt.chatTarget', title: '翻译语言', description: '翻译目标语言，玩家名保持原文。', prop: { type: 'string', enum: ['zh', 'en', 'ja', 'ru'] } },
+  { key: 'worlds.wt.textEncoding', title: '文本编码', description: '自动：UTF-8 不通再用 GBK。', prop: { type: 'string', enum: ['auto', 'utf-8', 'gbk'] } },
+  { key: 'worlds.wt.pollMs', title: '刷新间隔', description: '0.8–30 秒。', prop: { type: 'number', minimum: 800, maximum: 30000, multipleOf: 1, 'x-scale': 1000, 'x-suffix': '秒' } },
+  { key: 'worlds.wt.readTelemetry', title: '8111 总闸', description: '关：不读取，也不用旧缓存。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.readVehicle', title: '载具仪表', description: '型号、读数、乘员与弹药。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.readMap', title: '地图与控点', description: '可见敌我方位、陆战占点与配色。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.readMission', title: '任务状态', description: '辅助识别进局、离场。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.readHud', title: '战果日志', description: '确认个人击毁与阵亡。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.readChat', title: '对局聊天', description: '按需读取原文、翻译。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.inferDeathFromIndicators', title: '推断阵亡', description: '只补记，不播报。', prop: { type: 'boolean' } },
+  { key: 'worlds.wt.visionMode', title: '画面 OCR', description: '按需截图：识别剩余票数或画面线索。平时不截图。', prop: { type: 'string', enum: ['off', 'probe'] } },
+  { key: 'worlds.wt.visionRegion', title: '截图区域', description: '填 x,y,w,h；空白截全屏。', prop: { type: 'string' } },
+  { key: 'worlds.wt.chatLines', title: '翻译条数', description: '单次聊天读取上限。', prop: { type: 'number', minimum: 1, maximum: 40 } },
+  { key: 'worlds.wt.chatTarget', title: '翻译语言', description: '只译内容，不改昵称。', prop: { type: 'string', enum: ['zh', 'en', 'ja', 'ru'] } },
   { key: 'worlds.wt.chatSendMode', title: '发言落地', description: 'off 仅输出文本；clipboard 复制到剪贴板；confirm 预演后写入发言栏；auto 直接写入。', prop: { type: 'string', enum: ['off', 'clipboard', 'confirm', 'auto'] } },
-  { key: 'worlds.wt.nearbyRadiusM', title: '附近半径', description: '统计附近敌我与点位的半径（米）；超出该半径的只计入全场敌我。', prop: { type: 'number', minimum: 100, maximum: 5000, multipleOf: 50, 'x-suffix': 'm' } },
+  { key: 'worlds.wt.nearbyRadiusM', title: '附近半径', description: '仅影响附近单位查询。', prop: { type: 'number', minimum: 100, maximum: 5000, multipleOf: 50, 'x-suffix': 'm' } },
   { key: 'worlds.wt.kbUrl', title: '知识库源', description: 'JSON 或网页地址，可填多个，按序尝试，首个可用即入库；网页按段落提取，sitemap 按页面展开。', prop: { type: 'string' } },
   { key: 'worlds.wt.kbAllowPrivate', title: '允许内网源', description: '默认仅公网 http(s)；连接本机服务时开启。云元数据地址恒拒。', prop: { type: 'boolean' } },
   { key: 'worlds.wt.kbAutoUpdateHours', title: '自动更新', description: '小时；0 表示仅手动更新。', prop: { type: 'number' } },
@@ -251,7 +254,7 @@ const ENTRIES: Entry[] = [
  */
 const GROUP_KEYS = {
   // 播报:开口时机、颗粒度、口吻,以及离场存档。
-  broadcast: ['autoBrief', 'speechStyle', 'broadcastLength', 'broadcastMaxChars', 'chatterLevel', 'broadcastEntryExit', 'broadcastKills', 'broadcastDeaths', 'broadcastWarnings', 'broadcastHud', 'broadcastCommentary', 'commentaryEveryMs', 'battleHistoryKeep', 'language'],
+  broadcast: ['autoBrief', 'speechStyle', 'broadcastLength', 'broadcastMaxChars', 'chatterLevel', 'broadcastEntryExit', 'broadcastKills', 'broadcastDeaths', 'broadcastWarnings', 'broadcastHud', 'broadcastMapChanges', 'broadcastCommentary', 'commentaryEveryMs', 'battleHistoryKeep', 'language'],
   // 查询与读取:连接参数 + 六个端点开关 + 两档兜底(指标补记、截图 OCR) + 聊天翻译。
   query: ['playerName', 'gameHost', 'gamePort', 'textEncoding', 'pollMs', 'readTelemetry', 'readVehicle', 'readMap', 'readMission', 'readHud', 'readChat', 'inferDeathFromIndicators', 'visionMode', 'visionRegion', 'chatLines', 'chatTarget', 'chatSendMode', 'nearbyRadiusM'],
   kb: ['kbUrl', 'kbAllowPrivate', 'kbAutoUpdateHours', 'kbMaxDownloadMiB', 'kbMaxEntries', 'kbUpdateMemoryMiB', 'kbIngestMaxChars', 'kbIngestMaxEntries'],
@@ -296,6 +299,7 @@ export const WT_FIELD_UI: Record<string, 'switch' | 'check'> = {
   broadcastDeaths: 'check',
   broadcastWarnings: 'check',
   broadcastHud: 'check',
+  broadcastMapChanges: 'check',
   broadcastCommentary: 'check',
   readVehicle: 'check',
   readMap: 'check',

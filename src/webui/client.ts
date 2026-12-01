@@ -83,6 +83,8 @@ const STYLE = [
   '.wtpage .wtsec { font-size: 13px; color: var(--ink-soft); margin: 16px 0 2px; }',
   '.wtpage .wtchecks { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }',
   '.wtpage .wtcheck { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; background: transparent; cursor: pointer; font-size: 13.5px; color: var(--ink); text-align: left; }',
+  '.wtpage .wtctext { min-width: 0; }',
+  '.wtpage .wtcheckhint { display: block; margin-top: 2px; color: var(--muted, #666); font-size: 11px; line-height: 1.35; }',
   '.wtpage .wtcheck.on { border-color: var(--accent, #12b886); background: color-mix(in srgb, var(--accent, #12b886) 10%, transparent); }',
   '.wtpage .wttick { width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; font-size: 11px; color: transparent; flex: none; }',
   '.wtpage .wtcheck.on .wttick { background: var(--accent, #12b886); border-color: transparent; color: #fff; }',
@@ -227,6 +229,12 @@ function makeCheck(ctx: WebUiPanelContext, prop: Prop, value: unknown, onChange:
   const text = doc.createElement('span');
   text.className = 'wtctext';
   text.textContent = prop.title || '未命名';
+  if (prop.description) {
+    const hint = doc.createElement('small');
+    hint.className = 'wtcheckhint';
+    hint.textContent = prop.description;
+    text.appendChild(hint);
+  }
   btn.appendChild(tick);
   btn.appendChild(text);
   btn.addEventListener('click', () => {
@@ -316,7 +324,7 @@ function mountPage(ctx: WebUiPanelContext, page: PageDecl): void {
       if (checks.length === 0) return;
       const group = checks;
       checks = [];
-      body.appendChild(ui.h('div', 'wtsec', '逐项开关'));
+      body.appendChild(ui.h('div', 'wtsec', page.id === 'query' ? '读取范围' : '按档位生效'));
       const wrap = ui.h('div', 'wtchecks');
       for (const item of group) {
         const control = makeCheck(ctx, item.prop, item.value, queue);

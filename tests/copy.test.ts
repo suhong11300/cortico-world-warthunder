@@ -90,19 +90,11 @@ describe('战局文案', () => {
     expect(battleLine(empty, 'en')).toBe('unknown vehicle · speed unavailable · altitude unavailable · load unavailable');
   });
 
-  it('situationLine 把目标与占点全列，不再只取前三条并切 32 字', () => {
-    const objectives = ['A 点（废墟车站）', 'B 点（山坡碉堡）', 'C 点（码头油库）', 'D 点（机场跑道）', 'E 点（补给站）'];
-    const line = situationLine({ ...snapshot, objectives }, 'zh');
-    for (const one of objectives) expect(line).toContain(one);
-    expect(line).not.toContain('…');
-    // 目标文本与 OCR 线索是两类素材：用户要的是信息给全，不能二选一。
-    const hints = situationLine({ ...snapshot, objectives: ['A'], zoneHints: ['z1', 'z2'] }, 'zh');
-    expect(hints).toContain('目标 A');
-    expect(hints).toContain('z1');
-    // 两条 zoneHints 也要都在
-    const zones = situationLine({ ...snapshot, zoneHints: ['A D 有敌', 'C 空着'] }, 'zh');
-    expect(zones).toContain('A D 有敌');
-    expect(zones).toContain('C 空着');
+  it('空战只概括任务，不带陆战点位或生 OCR 线索', () => {
+    const objectives = ['护航', '拦截', '后备任务'];
+    const line = situationLine({ ...snapshot, theater: { mode: 'air', source: 'opening-vehicle', platform: 'fixed-wing', vehicle: 'fixture' }, objectives, zoneHints: ['旧 OCR'] }, 'zh');
+    expect(line).toContain('任务：护航 / 拦截');
+    expect(line).not.toMatch(/后备任务|旧 OCR|占领点/);
   });
 
   it('killText 按连击分档', () => {
